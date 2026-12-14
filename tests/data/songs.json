@@ -113,5 +113,29 @@
     "meter": "5/4",
     "truth": "the author's description and tags",
     "todo": "finds 140 but names no meter"
+  },
+  {
+    "file": "polyrhythm-2-against-3.kbf",
+    "title": "Polyrhythm 2 against 3",
+    "artist": "Merphant (English Wikipedia)",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/e/ee/Polyrhythm_2_against_3.ogg",
+    "loop": true,
+    "licence": "Public domain",
+    "attribution": "\"Polyrhythm 2 against 3\" by Merphant at English Wikipedia, public domain, via Wikimedia Commons",
+    "bpm": 170,
+    "poly": "3:2",
+    "truth": "synthetic clicks, looped to a minute; either layer could be the beat; this is the faster one, which the analysis follows"
+  },
+  {
+    "file": "polyrhythm-3-against-4.kbf",
+    "title": "Polyrhythm 3 against 4",
+    "artist": "Merphant (English Wikipedia)",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/9/99/Polyrhythm_3_against_4.ogg",
+    "loop": true,
+    "licence": "Public domain",
+    "attribution": "\"Polyrhythm 3 against 4\" by Merphant at English Wikipedia, public domain, via Wikimedia Commons",
+    "bpm": 130,
+    "poly": "3:4",
+    "truth": "synthetic clicks, looped to a minute; either layer could be the beat; this is the slower one, which the analysis follows"
   }
 ]

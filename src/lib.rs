@@ -34,6 +34,8 @@
 pub mod dsp;
 pub mod features;
 pub mod meter;
+pub mod poly;
 
 pub use dsp::{Analyzer, Event, FPS, FRONT_VERSION, Features, HOP, Key, SR};
 pub use meter::Meter;
+pub use poly::Poly;

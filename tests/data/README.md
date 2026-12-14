@@ -41,4 +41,6 @@ under Creative Commons: By Attribution 4.0
 "Devonshire Waltz Moderato", "Chillin Hard", "Starting Out Waltz
 Allegretto", "Starting Out Waltz Vivace", "Kings of Tara", "Covert Affair". "The Washington Post" by John
 Philip Sousa, performed by "The President's Own" United States Marine Band
-(public domain). "Fives" by zesona (OpenGameArt.org, CC0).
+(public domain). "Fives" by zesona (OpenGameArt.org, CC0). "Polyrhythm 2
+against 3" and "Polyrhythm 3 against 4" by Merphant at English Wikipedia
+(public domain, via Wikimedia Commons).

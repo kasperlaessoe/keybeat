@@ -280,6 +280,12 @@ fn status(a: &Analyzer, h: &History) -> serde_json::Value {
             "signature": m.signature(),
             "score": r(s, 2),
         })),
+        "poly": a.poly().map(|p| json!({
+            "beats": p.beats,
+            "against": p.against,
+            "label": p.label(),
+        })),
+        "polyScores": a.poly_scores().iter().map(|v| r(*v, 3)).collect::<Vec<_>>(),
         "chord": a.chord.map(|k| k.tonic),
         "chordMinor": a.chord.map(|k| k.minor).unwrap_or(false),
         "chroma": a.chroma.iter().map(|v| r(*v, 2)).collect::<Vec<_>>(),
@@ -392,8 +398,9 @@ fn main() {
                 a.process_features(&f, &mut events);
                 for e in events.drain(..) {
                     match e {
-                        Event::Beat { n, bar } => {
-                            ok &= out.line(json!({ "type": "beat", "n": n, "bar": bar }))
+                        Event::Beat { n, bar, cycle } => {
+                            ok &= out
+                                .line(json!({ "type": "beat", "n": n, "bar": bar, "cycle": cycle }))
                         }
                         Event::KeyChange { key, at } => {
                             h.key_change(key, at);

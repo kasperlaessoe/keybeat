@@ -12,6 +12,7 @@
 //! to win for `KEY_HOLD` seconds of sound before it is reported.
 
 use crate::meter::{BeatFeatures, Meter, MeterTracker, PATTERN};
+use crate::poly::{Poly, PolyTracker};
 use rustfft::{Fft, FftPlanner, num_complex::Complex32};
 use std::collections::VecDeque;
 use std::f32::consts::PI;
@@ -115,8 +116,13 @@ pub const FRONT_VERSION: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     /// The `n`th beat; `bar` is its place in the bar (1 = downbeat) once
-    /// the meter is known.
-    Beat { n: u64, bar: Option<u8> },
+    /// the meter is known, and `cycle` its place (0-based) in the cycle of
+    /// [`Analyzer::poly`] once there is a polyrhythm.
+    Beat {
+        n: u64,
+        bar: Option<u8>,
+        cycle: Option<u8>,
+    },
     /// `at` is stream time in seconds (see [`Analyzer::time`]).
     KeyChange { key: Key, at: f64 },
 }
@@ -159,6 +165,9 @@ pub struct Analyzer {
     pub beat_delay: f32,
     beats: u64,
     meter: MeterTracker,
+    poly: PolyTracker,
+    /// Beats in a row where the polyrhythm's cycle started on the bar.
+    poly_on_bar: u32,
     /// Grid position (onset frames) of the last reported beat.
     last_beat: Option<f64>,
     /// The beat period the meter's beats were measured on.
@@ -244,6 +253,8 @@ impl Analyzer {
             beat_delay: 0.0,
             beats: 0,
             meter: MeterTracker::new(),
+            poly: PolyTracker::new(),
+            poly_on_bar: 0,
             last_beat: None,
             meter_period: 0.0,
             prev_span: None,
@@ -284,6 +295,8 @@ impl Analyzer {
         self.env.iter_mut().for_each(|v| *v = 0.0);
         self.env_low.iter_mut().for_each(|v| *v = 0.0);
         self.meter.reset();
+        self.poly.reset();
+        self.poly_on_bar = 0;
         self.last_beat = None;
         self.meter_period = 0.0;
         self.prev_span = None;
@@ -403,9 +416,14 @@ impl Analyzer {
                     continue;
                 }
                 if let Some(bar) = self.measure_beat(pos, period, heard) {
+                    let cycle = self.poly_position(pos, period, bar);
                     if !fired {
                         self.beats += 1;
-                        events.push(Event::Beat { n: self.beats, bar });
+                        events.push(Event::Beat {
+                            n: self.beats,
+                            bar,
+                            cycle,
+                        });
                         fired = true;
                     }
                 }
@@ -466,6 +484,36 @@ impl Analyzer {
     /// How clearly the meter stands out (a t-statistic: ~2 borderline, 4+ clear).
     pub fn meter_confidence(&self) -> f32 {
         self.meter.confidence()
+    }
+
+    /// A polyrhythm against the beat, once one is clear: over the bar (6:4
+    /// in six) when its cycle keeps starting on the downbeat.
+    pub fn poly(&self) -> Option<Poly> {
+        let p = self.poly.poly()?;
+        match self.meter().and_then(|m| p.over(m.beats)) {
+            Some(bar) if self.poly_on_bar >= 2 * bar.beats as u32 => Some(bar),
+            _ => Some(p),
+        }
+    }
+
+    /// The smoothed score of each polyrhythm hypothesis, for diagnosis.
+    pub fn poly_scores(&self) -> [f32; 4] {
+        self.poly.scores()
+    }
+
+    /// The beat at `pos` (in the bar at `bar`): its place in the cycle of
+    /// [`Analyzer::poly`].
+    fn poly_position(&mut self, pos: f64, period: f64, bar: Option<u8>) -> Option<u8> {
+        let c = self.poly.position(pos, period)?;
+        let beats = self.poly.poly()?.beats;
+        match bar {
+            Some(b) if (b - 1) % beats == c => self.poly_on_bar += 1,
+            _ => self.poly_on_bar = 0,
+        }
+        match (self.poly(), bar) {
+            (Some(p), Some(b)) if p.beats != beats => Some(b - 1),
+            _ => Some(c),
+        }
     }
 
     /// Largest envelope value within `radius` frames of grid position `pos`.
@@ -822,6 +870,26 @@ impl Analyzer {
         }
         let grid = (self.frame - 1) as f64 - best_phi as f64;
         let next_grid = grid + period as f64;
+
+        // A second layer against the beat: on a full envelope, at this tempo.
+        if jumped {
+            self.poly.reset();
+            self.poly_on_bar = 0;
+        }
+        if n >= ENV_LEN {
+            let ac_beats = |beats: f32| -> f32 {
+                let c = (beats * period).round() as usize;
+                (c.saturating_sub(1)..=c + 1)
+                    .filter(|&l| l + 1 < n)
+                    .map(|l| (l..n).map(|i| y[i] * y[i - l]).sum::<f32>() / (n - l) as f32 / a0)
+                    .reduce(f32::max)
+                    .unwrap_or(0.0)
+            };
+            self.poly.update(ac_beats);
+            let mut poly = std::mem::take(&mut self.poly);
+            poly.place(|pos| self.env_peak(false, pos, 2), grid, period as f64);
+            self.poly = poly;
+        }
         if jumped || !self.beat_locked {
             self.next_beat = next_grid;
             self.beat_locked = true;

@@ -21,14 +21,17 @@ With no arguments it listens to what your speakers play (the default
 output's monitor, through PipeWire's `pw-record`) and prints JSON lines:
 
 ```json
-{"type":"beat","n":42,"bar":1}
+{"type":"beat","n":42,"bar":1,"cycle":null}
 {"type":"key","tonic":7,"minor":false,"at":66.7}
-{"type":"status","bpm":104.3,"key":0,"minor":false,"chord":5,"signature":"4/4","chroma":[...],"track":{...}}
+{"type":"status","bpm":104.3,"key":0,"minor":false,"chord":5,"signature":"4/4","poly":null,"chroma":[...],"track":{...}}
 {"type":"history","entries":[...]}
 ```
 
 Pitch classes are numbers, 0 = C to 11 = B. A beat's `bar` is its place in
-the bar (1 = the downbeat), `null` until the meter is known. On stdin it takes tab-separated
+the bar (1 = the downbeat), `null` until the meter is known. In a
+polyrhythm, `poly` is `{"beats":3,"against":2,"label":"3:2"}` (three beats
+against two of the other layer) and a beat's `cycle` its place in that
+cycle, from 0. On stdin it takes tab-separated
 commands: `track <id> <position s> <player> <artist> <title>` when a song
 starts (it keeps the last songs and their key changes in
 `~/.local/state/kasper-keybeat/history.json`), `reset` to start the
@@ -97,15 +100,25 @@ println!("{:.1} BPM, chord {:?}", analyzer.bpm, analyzer.chord);
   The downbeat, once found, stays put unless several clear estimates in a
   row put it elsewhere.
   Beats dividing in three make it compound: 6/8, 9/8, 12/8.
+- **Polyrhythm**: a second layer against the beat, such as cymbals in
+  threes over a bass in twos. If the beat is one layer, the other's period
+  is 3/2 or 2/3 of a beat (three against two) or 3/4 or 4/3 (four against
+  three); a layer shows as extra repetition at its period's multiples over
+  the pulse positions that belong to neither. Each finer layer is tested
+  first, on the lags only it predicts. The score is averaged over ~15 s and
+  must hold for 4 s. The cycle starts where the other layer's off-beat
+  onsets fall; when it keeps starting on the downbeat it is counted over
+  the bar (6:4 in six).
 
 It names a key after about 5 s of music and sees a modulation about 6–8 s
 after it happens, and the meter after about 20–30 s of steady tempo. Like
 most key finders it can confuse relative keys (G major and E minor share
 their notes). Meter is harder still: 2/4 and 4/4 sound alike and are both
 called 4/4, a fast waltz can be heard as a slow 6/8, rubato (much
-classical music) has no steady bar to find, and polyrhythms (5 against 3)
-aren't recognised yet: no meter is named. Tempos above 200 BPM come out
-at half speed.
+classical music) has no steady bar to find. Polyrhythms are recognised in
+three against two and four against three; five against three isn't, as its
+accents look like a 5/4 or 7/4 meter's. Tempos above 200 BPM come out at
+half speed.
 
 ## Tests
 
