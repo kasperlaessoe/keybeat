@@ -26,6 +26,19 @@ const ONSET_WIN: usize = 1024;
 const CHROMA_WIN: usize = 8192;
 const CHROMA_EVERY: u64 = 4;
 const CHROMA_DT: f32 = CHROMA_EVERY as f32 / FPS;
+/// Longest autocorrelation lag (frames), past three beats at 60 BPM.
+const MAX_LAG: usize = 270;
+/// Per-estimate (0.5 s) decay of the smoothed tempo scores: about 4 s of memory.
+const TEMPO_DECAY: f32 = 0.88;
+/// The current tempo is kept while its smoothed score is at least this
+/// fraction of the best one.
+const TEMPO_KEEP: f32 = 0.7;
+/// Seconds of quiet the beat carries on through, as predicted.
+const FLYWHEEL_S: f32 = 3.0;
+/// The double tempo must score this fraction of the slow one to be considered...
+const OCTAVE_CLOSE: f32 = 0.6;
+/// ...and its grid must hit onsets this well relative to the slow grid's.
+const FAST_GRID_HOLDS: f32 = 0.875;
 const ENV_LEN: usize = 1024;
 const TEMPO_EVERY: u64 = 43;
 const SILENCE_RMS: f32 = 3e-4;
@@ -72,6 +85,26 @@ impl Key {
     }
 }
 
+/// What the audio front end hears in one hop. Everything after it (tempo,
+/// beats, meter, key, chords) works from these alone, so a song's features
+/// can be saved and replayed without the audio (see [`crate::features`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Features {
+    /// Onset strength: spectral flux over the whole spectrum.
+    pub flux: f32,
+    /// Onset strength below ~150 Hz (kick, bass).
+    pub low: f32,
+    /// The hop was below the silence threshold.
+    pub quiet: bool,
+    /// Every fourth hop: the notes sounding, a tuning-corrected
+    /// pitch-class profile with its largest value 1 (C first).
+    pub chroma: Option<[f32; 12]>,
+}
+
+/// Version of what [`Analyzer::hear`] extracts. Bump it whenever that
+/// changes: saved features from another version are refused.
+pub const FRONT_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     /// The `n`th beat; `bar` is its place in the bar (1 = downbeat) once
@@ -107,6 +140,8 @@ pub struct Analyzer {
     pub bpm_conf: f32,
     pending_bpm: f32,
     pending_count: u32,
+    /// Tempo scores per lag, decayed over recent estimates.
+    tempo_acc: Vec<f32>,
     next_beat: f64,
     beat_locked: bool,
     /// Beats are reported this many seconds after they reach the capture,
@@ -192,6 +227,7 @@ impl Analyzer {
             bpm_conf: 0.0,
             pending_bpm: 0.0,
             pending_count: 0,
+            tempo_acc: vec![0.0; MAX_LAG + 1],
             next_beat: 0.0,
             beat_locked: false,
             beat_delay: 0.0,
@@ -223,9 +259,9 @@ impl Analyzer {
         }
     }
 
-    /// Stream time in seconds: samples seen since the analyzer was made.
+    /// Stream time in seconds: hops analysed since the analyzer was made.
     pub fn time(&self) -> f64 {
-        self.samples as f64 / SR as f64
+        self.frame as f64 * HOP as f64 / SR as f64
     }
 
     pub fn silent(&self) -> bool {
@@ -247,6 +283,7 @@ impl Analyzer {
         self.bpm_conf = 0.0;
         self.pending_bpm = 0.0;
         self.pending_count = 0;
+        self.tempo_acc.iter_mut().for_each(|v| *v = 0.0);
         self.next_beat = 0.0;
         self.beat_locked = false;
         self.tuning_z = (0.0, 0.0);
@@ -270,6 +307,12 @@ impl Analyzer {
 
     /// Feed exactly `HOP` mono samples at `SR`.
     pub fn process(&mut self, hop: &[f32], events: &mut Vec<Event>) {
+        let f = self.hear(hop);
+        self.process_features(&f, events);
+    }
+
+    /// The front end: what one hop of audio sounds like.
+    pub fn hear(&mut self, hop: &[f32]) -> Features {
         debug_assert_eq!(hop.len(), HOP);
         let mut sumsq = 0.0f32;
         for &s in hop {
@@ -286,18 +329,42 @@ impl Analyzer {
         let rms = (sumsq / HOP as f32).sqrt();
         self.level_db = 20.0 * rms.max(1e-6).log10();
         let quiet = rms < SILENCE_RMS;
-        self.silent_run = if quiet {
-            self.silent_run.saturating_add(1)
-        } else {
-            0
-        };
-
         let (flux, low) = if quiet {
             self.prev_log.iter_mut().for_each(|v| *v = 0.0);
             (0.0, 0.0)
         } else {
-            self.active += 1.0 / FPS;
             self.onset_flux()
+        };
+        let hops = self.samples / HOP as u64;
+        let chroma = if hops % CHROMA_EVERY == 0 && !quiet && self.samples >= CHROMA_WIN as u64 {
+            self.chroma_frame()
+        } else {
+            None
+        };
+        Features {
+            flux,
+            low,
+            quiet,
+            chroma,
+        }
+    }
+
+    /// Everything after the front end: feed it one hop's features, from
+    /// [`Analyzer::hear`] or a saved file.
+    pub fn process_features(&mut self, f: &Features, events: &mut Vec<Event>) {
+        let clean = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1e3)
+            } else {
+                0.0
+            }
+        };
+        let (flux, low, quiet) = (clean(f.flux), clean(f.low), f.quiet);
+        self.silent_run = if quiet {
+            self.silent_run.saturating_add(1)
+        } else {
+            self.active += 1.0 / FPS;
+            0
         };
         self.env[(self.frame % ENV_LEN as u64) as usize] = flux;
         self.env_low[(self.frame % ENV_LEN as u64) as usize] = low;
@@ -307,21 +374,36 @@ impl Analyzer {
             self.estimate_tempo();
         }
 
-        if self.bpm > 0.0 && self.beat_locked && !self.silent() {
+        // Beats come from the predicted grid, not from hearing each one: the
+        // tracker above only nudges the grid. Every grid beat is counted, so
+        // the bar keeps its place through a quiet beat, and through a short
+        // quiet patch the beats carry on as predicted.
+        if self.bpm > 0.0 && self.beat_locked {
             let period = (60.0 * FPS / self.bpm) as f64;
             let due = (self.frame as f64) - (self.beat_delay.clamp(0.0, 2.0) * FPS) as f64;
-            if due >= self.next_beat {
-                self.beats += 1;
-                let bar = self.measure_beat(self.next_beat, period);
-                events.push(Event::Beat { n: self.beats, bar });
-                while self.next_beat <= due {
-                    self.next_beat += period;
+            let coasting = (self.silent_run as f32) < FLYWHEEL_S * FPS;
+            let heard = !self.silent();
+            let mut fired = false;
+            while self.next_beat <= due {
+                let pos = self.next_beat;
+                self.next_beat += period;
+                if !coasting {
+                    continue;
+                }
+                if let Some(bar) = self.measure_beat(pos, period, heard) {
+                    if !fired {
+                        self.beats += 1;
+                        events.push(Event::Beat { n: self.beats, bar });
+                        fired = true;
+                    }
                 }
             }
         }
 
-        if self.frame % CHROMA_EVERY == 0 && !quiet && self.samples >= CHROMA_WIN as u64 {
-            self.update_chroma(events);
+        if let Some(c) = f.chroma {
+            if c.iter().all(|v| v.is_finite()) {
+                self.apply_chroma(c.map(|v| v.clamp(0.0, 1.0)), events);
+            }
         }
     }
 
@@ -401,10 +483,12 @@ impl Analyzer {
             .fold(0.0, f32::max)
     }
 
-    /// A beat at grid position `pos` is being reported: measure the beat
-    /// before it (now that its whole span is heard), feed the meter, and
-    /// return this beat's place in the bar.
-    fn measure_beat(&mut self, pos: f64, period: f64) -> Option<u8> {
+    /// The grid has reached a beat at `pos`: measure the beat before it (now
+    /// that its whole span has passed; only counted if it wasn't `heard`),
+    /// feed the meter, and return this beat's place in the bar. None if
+    /// `pos` is too close to the last beat to be a new one (the grid was
+    /// pulled back).
+    fn measure_beat(&mut self, pos: f64, period: f64, heard: bool) -> Option<Option<u8>> {
         // A new tempo is a new grid: beats measured on the old one say
         // nothing about where the bars fall now.
         if (period / self.meter_period - 1.0).abs() > 0.08 {
@@ -417,8 +501,17 @@ impl Analyzer {
         }
         if let Some(prev) = self.last_beat {
             let gap = (pos - prev) / period;
-            let skipped = gap.round() as i64 - 1;
-            if (0.5..1.5).contains(&gap) {
+            if gap < 0.5 {
+                return None;
+            }
+            if gap >= 1.5 {
+                // A jump in the grid: count the last beat and the missing ones.
+                self.meter.skip(gap.round() as u64);
+                self.prev_span = None;
+            } else if !heard {
+                self.meter.skip(1);
+                self.prev_span = None;
+            } else {
                 let span = pos - prev;
                 let mut sum = [0.0f32; 12];
                 let mut count = 0;
@@ -476,14 +569,10 @@ impl Analyzer {
                         / 2.0,
                 };
                 self.meter.push(f);
-            } else if skipped > 0 {
-                // A pause or a jump in the grid: count the missing beats.
-                self.meter.skip(skipped as u64);
-                self.prev_span = None;
             }
         }
         self.last_beat = Some(pos);
-        self.meter.position(self.meter.next_index())
+        Some(self.meter.position(self.meter.next_index()))
     }
 
     fn estimate_tempo(&mut self) {
@@ -519,7 +608,7 @@ impl Analyzer {
         let mean = smooth.iter().sum::<f32>() / n as f32;
         let y: Vec<f32> = smooth.iter().map(|v| v - mean).collect();
 
-        let max_lag = 270.min(n - 1);
+        let max_lag = MAX_LAG.min(n - 1);
         let mut ac = vec![0.0f32; max_lag + 1];
         for (l, a) in ac.iter_mut().enumerate() {
             let mut s = 0.0;
@@ -551,49 +640,113 @@ impl Analyzer {
             };
             prior * (ac[l].max(0.0) + 0.5 * at(2).max(at(3)))
         };
-        let mut best = lag_min;
-        let mut best_s = f32::MIN;
-        for l in lag_min..=lag_max {
-            let s = score(l);
-            if s > best_s {
-                best_s = s;
-                best = l;
-            }
+        // Smooth the scores over recent estimates (~4 s), so one bar where
+        // the half or double tempo happens to fit better doesn't win.
+        for l in 0..=MAX_LAG {
+            let s = if (lag_min..=lag_max).contains(&l) {
+                score(l)
+            } else {
+                0.0
+            };
+            self.tempo_acc[l] = TEMPO_DECAY * self.tempo_acc[l] + (1.0 - TEMPO_DECAY) * s;
         }
-        if best_s <= 0.0 {
+        let acc = &self.tempo_acc;
+        let peak_in = |lo: usize, hi: usize| -> usize {
+            let (lo, hi) = (lo.max(lag_min), hi.min(lag_max));
+            (lo..=hi).fold(lo, |b, l| if acc[l] > acc[b] { l } else { b })
+        };
+        let refine = |l: usize| -> f32 {
+            let mut lag = l as f32;
+            if l > lag_min && l < lag_max {
+                let (a, b, c) = (acc[l - 1], acc[l], acc[l + 1]);
+                let den = a - 2.0 * b + c;
+                if den.abs() > 1e-9 {
+                    lag += (0.5 * (a - c) / den).clamp(-0.5, 0.5);
+                }
+            }
+            lag
+        };
+        // Between a tempo and its double (or 3/2) the autocorrelation can't
+        // choose; listen to the grids instead. The faster one wins if its
+        // beats land on onsets about as well as the slow one's do: for the
+        // double, that's when what falls halfway between the slow beats is
+        // nearly as strong as they are (a waltz's "pah-pah", the snare on 2
+        // and 4; not hi-hats alone).
+        let recent = &rect[n.saturating_sub((6.0 * FPS) as usize)..];
+        let grid_mean = |lag: f32| -> f32 {
+            let m = recent.len();
+            let mut best = 0.0f32;
+            let mut phase = 0.0;
+            while phase < lag {
+                let (mut s, mut k) = (0.0, 0);
+                let mut t = m as f32 - 1.0 - phase;
+                while t >= 0.0 {
+                    let i = t.round() as usize;
+                    s += recent[i.saturating_sub(1)..(i + 2).min(m)]
+                        .iter()
+                        .fold(0.0f32, |a, &b| a.max(b));
+                    k += 1;
+                    t -= lag;
+                }
+                if k > 0 {
+                    best = best.max(s / k as f32);
+                }
+                phase += 1.0;
+            }
+            best
+        };
+        let faster = |l: usize| -> usize {
+            for ratio in [2.0f32, 1.5] {
+                let h = (l as f32 / ratio).round() as usize;
+                if h < lag_min + 1 {
+                    continue;
+                }
+                let fast = peak_in(h - 1, h + 1);
+                if acc[fast] >= OCTAVE_CLOSE * acc[l]
+                    && grid_mean(refine(fast)) >= FAST_GRID_HOLDS * grid_mean(refine(l))
+                {
+                    return fast;
+                }
+            }
+            l
+        };
+        let best = faster(peak_in(lag_min, lag_max));
+        if acc[best] <= 0.0 {
             return;
         }
-        let mut lag = best as f32;
-        if best > lag_min && best < lag_max {
-            let (a, b, c) = (score(best - 1), best_s, score(best + 1));
-            let den = a - 2.0 * b + c;
-            if den.abs() > 1e-9 {
-                lag += (0.5 * (a - c) / den).clamp(-0.5, 0.5);
-            }
-        }
-        let new_bpm = 60.0 * FPS / lag;
-        self.bpm_conf = ac[best].clamp(0.0, 1.0);
 
         let mut jumped = false;
         if self.bpm == 0.0 {
-            self.bpm = new_bpm;
+            self.bpm = 60.0 * FPS / refine(best);
             jumped = true;
-        } else if (new_bpm / self.bpm - 1.0).abs() < 0.04 {
-            self.bpm += 0.3 * (new_bpm - self.bpm);
-            self.pending_count = 0;
         } else {
-            if self.pending_count > 0 && (new_bpm / self.pending_bpm - 1.0).abs() < 0.04 {
-                self.pending_count += 1;
-            } else {
-                self.pending_bpm = new_bpm;
-                self.pending_count = 1;
-            }
-            if self.pending_count >= 5 {
-                self.bpm = new_bpm;
+            // Keep the current tempo while it still fits nearly as well as the
+            // best: follow its own peak, so it can drift with the music.
+            let cur = (60.0 * FPS / self.bpm).round() as usize;
+            let mine = peak_in(cur.saturating_sub(2), cur + 2);
+            let keep =
+                mine == best || (acc[mine] >= TEMPO_KEEP * acc[best] && faster(mine) == mine);
+            if keep {
+                let follow = 60.0 * FPS / refine(mine);
+                self.bpm += 0.3 * (follow - self.bpm);
                 self.pending_count = 0;
-                jumped = true;
+            } else {
+                let new_bpm = 60.0 * FPS / refine(best);
+                if self.pending_count > 0 && (new_bpm / self.pending_bpm - 1.0).abs() < 0.04 {
+                    self.pending_count += 1;
+                } else {
+                    self.pending_bpm = new_bpm;
+                    self.pending_count = 1;
+                }
+                if self.pending_count >= 5 {
+                    self.bpm = new_bpm;
+                    self.pending_count = 0;
+                    jumped = true;
+                }
             }
         }
+        let cur = ((60.0 * FPS / self.bpm).round() as usize).min(max_lag);
+        self.bpm_conf = ac[cur].clamp(0.0, 1.0);
 
         // Beat phase: the comb offset that best matches the recent onsets.
         let period = 60.0 * FPS / self.bpm;
@@ -637,7 +790,8 @@ impl Analyzer {
         }
     }
 
-    fn update_chroma(&mut self, events: &mut Vec<Event>) {
+    /// A tuning-corrected pitch-class profile of the last 8192 samples.
+    fn chroma_frame(&mut self) -> Option<[f32; 12]> {
         self.load(CHROMA_WIN, true);
         self.chroma_fft
             .process_with_scratch(&mut self.fft_buf, &mut self.scratch);
@@ -692,9 +846,14 @@ impl Analyzer {
 
         let cmax = c.iter().cloned().fold(0.0, f32::max);
         if cmax <= 0.0 {
-            return;
+            return None;
         }
         c.iter_mut().for_each(|v| *v /= cmax);
+        Some(c)
+    }
+
+    /// Fold one chroma frame into the chord, key and meter averages.
+    fn apply_chroma(&mut self, c: [f32; 12], events: &mut Vec<Event>) {
         // The 8192-sample window is centred ~16 onset frames back.
         self.chroma_hist
             .push_back((self.frame.saturating_sub(16), c));

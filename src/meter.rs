@@ -20,6 +20,10 @@ const MIN_BEATS: usize = 16;
 const FIRST_RUNS: u32 = 8;
 /// ...and to replace one already named.
 const SWITCH_RUNS: u32 = 12;
+/// Clear estimates in a row needed to move the downbeat of a named meter,
+/// each putting it at least PHASE_MARGIN (in t) above the current one.
+const PHASE_RUNS: u32 = 8;
+const PHASE_MARGIN: f32 = 1.0;
 /// Score (prior-weighted t) an estimate needs to count. The best of ~27
 /// bar-length/phase fits reaches about 3.5 on random beats (see the
 /// noise test), so the bar is set above that.
@@ -82,6 +86,8 @@ pub struct MeterTracker {
     recent: VecDeque<Meter>,
     candidate: Option<Meter>,
     candidate_runs: u32,
+    phase_candidate: Option<u64>,
+    phase_runs: u32,
 }
 
 impl Default for MeterTracker {
@@ -158,6 +164,8 @@ impl MeterTracker {
             recent: VecDeque::with_capacity(GUESS_WINDOW + 1),
             candidate: None,
             candidate_runs: 0,
+            phase_candidate: None,
+            phase_runs: 0,
         }
     }
 
@@ -243,16 +251,21 @@ impl MeterTracker {
         let zb = zscores(&col(|f| f.bass));
         let za = zscores(&col(|f| f.accent));
         let d: Vec<f32> = (0..n)
-            .map(|i| 0.45 * zh[i] + 0.35 * zb[i] + 0.2 * za[i])
+            // Chord changes and the kick mark the one; how loud the hit is
+            // barely does (the snare on 2 and 4, a fill on the last beat).
+            .map(|i| 0.45 * zh[i] + 0.45 * zb[i] + 0.1 * za[i])
             .collect();
 
         let reps = repetition(&self.feats);
 
+        // Downbeat contrast for every bar length and phase.
+        let mut phase_t = [[f32::MIN; 8]; 8];
         // Best phase and score for each bar length: the downbeat contrast and
         // the bar-to-bar repetition, combined (Stouffer) and weighted by a prior.
         let mut best = [(0.0f32, 0u64); 8];
         for m in 2..=7u64 {
             let mut top = (f32::MIN, 0u64);
+            phase_t[m as usize] = [f32::MIN; 8];
             for phi in 0..m {
                 let (mut s1, mut n1, mut s2, mut n2) = (0.0f32, 0usize, 0.0f32, 0usize);
                 for (i, v) in d.iter().enumerate() {
@@ -279,6 +292,7 @@ impl MeterTracker {
                 }
                 let var = ss / (n - 2) as f32;
                 let t = (m1 - m2) / (var * (1.0 / n1 as f32 + 1.0 / n2 as f32)).sqrt().max(1e-6);
+                phase_t[m as usize][phi as usize] = t;
                 if t > top.0 {
                     top = (t, phi);
                 }
@@ -318,8 +332,24 @@ impl MeterTracker {
             self.candidate = None;
             self.candidate_runs = 0;
             self.confidence = score;
-            if score >= NAME_SCORE * 0.7 {
-                self.phase = phase;
+            // The bar runs on as predicted; the downbeat moves only when
+            // several clear estimates in a row put it somewhere else.
+            let b = found.beats as u64;
+            let gain = phase_t[b as usize][(phase % b) as usize]
+                - phase_t[b as usize][(self.phase % b) as usize];
+            if phase % b == self.phase % b || gain < PHASE_MARGIN {
+                self.phase_runs = 0;
+            } else if score >= NAME_SCORE * 0.7 {
+                if self.phase_candidate == Some(phase % b) {
+                    self.phase_runs += 1;
+                } else {
+                    self.phase_candidate = Some(phase % b);
+                    self.phase_runs = 1;
+                }
+                if self.phase_runs >= PHASE_RUNS {
+                    self.phase = phase;
+                    self.phase_runs = 0;
+                }
             }
             return;
         }
@@ -340,6 +370,7 @@ impl MeterTracker {
             if self.candidate_runs >= need {
                 self.meter = Some(found);
                 self.phase = phase;
+                self.phase_runs = 0;
                 self.confidence = score;
                 self.candidate = None;
                 self.candidate_runs = 0;

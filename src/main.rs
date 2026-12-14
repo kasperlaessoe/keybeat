@@ -17,7 +17,8 @@
 mod history;
 
 use history::History;
-use keybeat::{Analyzer, Event, HOP, SR};
+use keybeat::features::{FeatureWriter, read_features};
+use keybeat::{Analyzer, Event, Features, HOP, SR};
 use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -35,6 +36,7 @@ extern "C" fn on_signal(_: libc::c_int) {
 
 enum Msg {
     Audio(Vec<f32>),
+    Features(Features),
     AudioEnd(String),
     Cmd(Cmd),
 }
@@ -56,17 +58,24 @@ struct Args {
     target: Option<String>,
     history: Option<PathBuf>,
     keep: usize,
+    /// Offline: audio from stdin or saved features, no player commands.
     stdin_audio: bool,
+    features_in: Option<PathBuf>,
+    dump_features: Option<PathBuf>,
     beat_delay_ms: f32,
 }
 
 fn usage() -> ! {
     eprintln!(
-        "usage: keybeat [--target <sink name or serial>] [--beat-delay <ms>] [--history <file> | --no-history] [--keep N] [--input -]\n\
+        "usage: keybeat [--target <sink name or serial>] [--beat-delay <ms>] [--history <file> | --no-history] [--keep N]\n\
+         \x20      keybeat --input - [--dump-features <file.kbf>] [--no-history]\n\
+         \x20      keybeat --features <file.kbf> [--no-history]\n\
          \n\
          Default target is the default output, followed as it changes.\n\
          --input - reads raw float32le mono {} Hz from stdin instead, e.g.\n\
-         ffmpeg -i song.flac -f f32le -ac 1 -ar {} - | keybeat --input - --no-history",
+         ffmpeg -i song.flac -f f32le -ac 1 -ar {} - | keybeat --input - --no-history\n\
+         --dump-features also saves what the analysis hears (onsets and chroma, not\n\
+         the audio) for --features to replay, e.g. as test data.",
         SR as u32, SR as u32
     );
     std::process::exit(2)
@@ -81,6 +90,8 @@ fn parse_args() -> Args {
         history: state.map(|s| s.join("kasper-keybeat/history.json")),
         keep: 10,
         stdin_audio: false,
+        features_in: None,
+        dump_features: None,
         beat_delay_ms: 0.0,
     };
     let mut it = std::env::args().skip(1);
@@ -109,8 +120,18 @@ fn parse_args() -> Args {
                 }
                 a.stdin_audio = true
             }
+            "--features" => {
+                a.features_in = Some(it.next().unwrap_or_else(|| usage()).into());
+                a.stdin_audio = true
+            }
+            "--dump-features" => {
+                a.dump_features = Some(it.next().unwrap_or_else(|| usage()).into())
+            }
             _ => usage(),
         }
+    }
+    if a.dump_features.is_some() && (!a.stdin_audio || a.features_in.is_some()) {
+        usage()
     }
     a
 }
@@ -279,7 +300,26 @@ fn main() {
 
     let (tx, rx) = mpsc::sync_channel::<Msg>(256);
     let mut child = None;
-    if args.stdin_audio {
+    if let Some(path) = &args.features_in {
+        let feats = match std::fs::File::open(path)
+            .and_then(|f| read_features(std::io::BufReader::new(f)))
+        {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("keybeat: {}: {e}", path.display());
+                std::process::exit(1);
+            }
+        };
+        let t = tx.clone();
+        std::thread::spawn(move || {
+            for f in feats {
+                if t.send(Msg::Features(f)).is_err() {
+                    return;
+                }
+            }
+            let _ = t.send(Msg::AudioEnd("end of features".into()));
+        });
+    } else if args.stdin_audio {
         let t = tx.clone();
         std::thread::spawn(move || read_audio(std::io::stdin(), t));
     } else {
@@ -302,6 +342,14 @@ fn main() {
 
     let mut a = Analyzer::new();
     a.beat_delay = args.beat_delay_ms / 1000.0;
+    let mut dump = args.dump_features.as_ref().map(|p| {
+        std::fs::File::create(p)
+            .and_then(|f| FeatureWriter::new(std::io::BufWriter::new(f)))
+            .unwrap_or_else(|e| {
+                eprintln!("keybeat: {}: {e}", p.display());
+                std::process::exit(1);
+            })
+    });
     let mut h = History::load(args.history.clone(), args.keep);
     let mut out = Out(std::io::stdout());
     let mut events = Vec::new();
@@ -328,8 +376,20 @@ fn main() {
         };
         let mut ok = true;
         match msg {
-            Msg::Audio(hop) => {
-                a.process(&hop, &mut events);
+            m @ (Msg::Audio(_) | Msg::Features(_)) => {
+                let f = match m {
+                    Msg::Audio(hop) => a.hear(&hop),
+                    Msg::Features(f) => f,
+                    _ => unreachable!(),
+                };
+                if let Some(d) = dump.as_mut() {
+                    if let Err(e) = d.push(&f) {
+                        eprintln!("keybeat: saving features: {e}");
+                        code = 1;
+                        break;
+                    }
+                }
+                a.process_features(&f, &mut events);
                 for e in events.drain(..) {
                     match e {
                         Event::Beat { n, bar } => {
@@ -390,6 +450,12 @@ fn main() {
     }
 
     h.finish(a.time());
+    if let Some(d) = dump {
+        if let Err(e) = d.finish() {
+            eprintln!("keybeat: saving features: {e}");
+            code = 1;
+        }
+    }
     kill_child();
     if let Some(mut c) = child {
         let _ = c.wait();

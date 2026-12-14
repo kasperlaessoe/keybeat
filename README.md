@@ -41,6 +41,10 @@ To analyse a file instead:
 ffmpeg -i song.flac -f f32le -ac 1 -ar 22050 - | keybeat --input - --no-history
 ```
 
+Add `--dump-features song.kbf` to also save what the analysis hears: two
+onset strengths per 11.6 ms and the notes sounding (chroma), not the audio.
+`keybeat --features song.kbf` replays the analysis from that file alone.
+
 ## Library
 
 ```rust
@@ -63,9 +67,16 @@ println!("{:.1} BPM, chord {:?}", analyzer.bpm, analyzer.chord);
 ## How it works
 
 - **Tempo**: a spectral-flux onset envelope, autocorrelated over the last
-  ~12 s with a log-normal prior around 120 BPM. The beat phase is the comb
-  position that lines up best with recent onsets, followed by a gentle
-  phase-locked loop so beats come out evenly spaced.
+  ~12 s with a log-normal prior around 120 BPM and smoothed over ~4 s. A
+  tempo and its double (or 3/2) fit the autocorrelation about equally, so
+  the faster one wins only if its grid lands on onsets nearly as well as
+  the slower one's. Once locked, the tempo is kept while it still fits
+  within 30% of the best; another must win clearly for ~2.5 s to take over.
+- **Beats** come from the predicted grid, not from hearing each one: the
+  comb position that lines up best with recent onsets nudges the grid
+  through a gentle phase-locked loop. Every grid beat is counted, so the
+  bar keeps its place through a quiet beat, and beats carry on through up
+  to 3 s of quiet.
 - **Key**: peak-picked 8192-point spectra folded onto the 12 pitch classes,
   corrected for tuning, averaged over ~8 s and correlated with the
   Krumhansl-Kessler major and minor profiles. A new key has to win for 3 s
@@ -81,14 +92,18 @@ println!("{:.1} BPM, chord {:?}", analyzer.bpm, analyzer.chord);
   music repeats bar by bar, so a beat resembles the one a bar earlier. A
   meter is named only after it has won clearly for a while (random beats
   don't reach the bar); until then the best fit is offered as a guess.
+  The downbeat, once found, stays put unless several clear estimates in a
+  row put it elsewhere.
   Beats dividing in three make it compound: 6/8, 9/8, 12/8.
 
 It names a key after about 5 s of music and sees a modulation about 6–8 s
 after it happens, and the meter after about 20–30 s of steady tempo. Like
 most key finders it can confuse relative keys (G major and E minor share
 their notes). Meter is harder still: 2/4 and 4/4 sound alike and are both
-called 4/4, a fast waltz can be heard as a slow 6/8, and rubato (much
-classical music) has no steady bar to find.
+called 4/4, a fast waltz can be heard as a slow 6/8, rubato (much
+classical music) has no steady bar to find, and polyrhythms (5 against 3)
+aren't recognised yet: no meter is named. Tempos above 200 BPM come out
+at half speed.
 
 ## Tests
 
@@ -96,7 +111,11 @@ classical music) has no steady bar to find.
 that the analyser finds their key and tempo, follows a lift from G to A,
 handles minor keys, detuning and silence, shifts beats by the delay, and
 counts bars of 4/4, 3/4, 5/4, 7/8 and 6/8, while naming no meter for beats
-with no pattern.
+with no pattern. `tests/songs.rs` replays real recordings from their saved features
+(openly licensed music in `tests/data`, plus your own in a git-ignored
+`clips/`; see `tests/data/README.md`) and checks their tempo, meter and
+that the bar count never skips; `cargo test -- --ignored` runs the ones it
+doesn't get right yet.
 
 ## License
 

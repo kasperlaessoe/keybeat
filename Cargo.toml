@@ -9,7 +9,7 @@ readme = "README.md"
 keywords = ["audio", "music", "key-detection", "bpm", "beat-tracking"]
 categories = ["multimedia::audio"]
 rust-version = "1.85"
-exclude = ["target/"]
+exclude = ["target/", "tests/data/"]
 
 [dependencies]
 libc = "0.2"
