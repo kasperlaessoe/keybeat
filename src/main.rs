@@ -3,7 +3,7 @@
 //! chroma, for the kasper.keybeat Omarchy bar widget.
 //!
 //! Output lines (one JSON object each):
-//!   {"type":"beat","n":42}
+//!   {"type":"beat","n":42,"bar":1}        bar: place in the bar once the meter is known
 //!   {"type":"key","tonic":7,"minor":false,"at":12.5}
 //!   {"type":"status", ...}          about ten a second while sound flows
 //!   {"type":"history","entries":[...]}   when the list of past songs changes
@@ -234,6 +234,7 @@ fn status(a: &Analyzer, h: &History) -> serde_json::Value {
             "analyzed": r(c.entry.analyzed, 1),
             "keys": c.entry.keys,
             "home": c.entry.home,
+            "meter": c.entry.meter,
         })
     });
     json!({
@@ -248,6 +249,16 @@ fn status(a: &Analyzer, h: &History) -> serde_json::Value {
         "home": a.home.map(|k| k.tonic),
         "homeMinor": a.home.map(|k| k.minor).unwrap_or(false),
         "homeConf": r(a.home_conf, 3),
+        "meter": a.meter().map(|m| m.beats),
+        "compound": a.meter().map(|m| m.compound).unwrap_or(false),
+        "signature": a.meter().map(|m| m.signature()),
+        "meterConf": r(a.meter_confidence(), 2),
+        "meterGuess": a.meter_guess().map(|(m, s)| json!({
+            "beats": m.beats,
+            "compound": m.compound,
+            "signature": m.signature(),
+            "score": r(s, 2),
+        })),
         "chord": a.chord.map(|k| k.tonic),
         "chordMinor": a.chord.map(|k| k.minor).unwrap_or(false),
         "chroma": a.chroma.iter().map(|v| r(*v, 2)).collect::<Vec<_>>(),
@@ -321,7 +332,9 @@ fn main() {
                 a.process(&hop, &mut events);
                 for e in events.drain(..) {
                     match e {
-                        Event::Beat(n) => ok &= out.line(json!({ "type": "beat", "n": n })),
+                        Event::Beat { n, bar } => {
+                            ok &= out.line(json!({ "type": "beat", "n": n, "bar": bar }))
+                        }
                         Event::KeyChange { key, at } => {
                             h.key_change(key, at);
                             ok &= out.line(json!({
@@ -332,8 +345,8 @@ fn main() {
                 }
                 hops += 1;
                 if hops % 9 == 0 {
-                    h.tick(a.active, a.bpm, a.bpm_conf, a.home);
-                    if !args.stdin_audio || hops % 430 == 0 {
+                    h.tick(a.active, a.bpm, a.bpm_conf, a.home, a.meter());
+                    if !args.stdin_audio || hops % 432 == 0 {
                         ok &= out.line(status(&a, &h));
                     }
                 }

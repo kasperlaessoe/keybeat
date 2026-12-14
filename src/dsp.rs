@@ -11,7 +11,9 @@
 //! the Krumhansl-Kessler major/minor profiles for the key. A key change has
 //! to win for `KEY_HOLD` seconds of sound before it is reported.
 
+use crate::meter::{BeatFeatures, Meter, MeterTracker, PATTERN};
 use rustfft::{Fft, FftPlanner, num_complex::Complex32};
+use std::collections::VecDeque;
 use std::f32::consts::PI;
 use std::sync::Arc;
 
@@ -72,12 +74,11 @@ impl Key {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
-    Beat(u64),
+    /// The `n`th beat; `bar` is its place in the bar (1 = downbeat) once
+    /// the meter is known.
+    Beat { n: u64, bar: Option<u8> },
     /// `at` is stream time in seconds (see [`Analyzer::time`]).
-    KeyChange {
-        key: Key,
-        at: f64,
-    },
+    KeyChange { key: Key, at: f64 },
 }
 
 pub struct Analyzer {
@@ -96,6 +97,8 @@ pub struct Analyzer {
     prefix: Vec<f32>,
 
     env: Vec<f32>,
+    /// Onset envelope of the low end (kick, bass), below ~150 Hz.
+    env_low: Vec<f32>,
     frame: u64,
     pub level_db: f32,
     silent_run: u32,
@@ -110,6 +113,14 @@ pub struct Analyzer {
     /// to line up with outputs that play late (Bluetooth: ~0.2 s).
     pub beat_delay: f32,
     beats: u64,
+    meter: MeterTracker,
+    /// Grid position (onset frames) of the last reported beat.
+    last_beat: Option<f64>,
+    /// The beat period the meter's beats were measured on.
+    meter_period: f64,
+    prev_span: Option<[f32; 12]>,
+    /// Recent per-frame chroma with the onset frame it is centred on.
+    chroma_hist: VecDeque<(u64, [f32; 12])>,
 
     tuning_z: (f32, f32),
     /// Estimated detuning from A440 in semitones (-0.5..0.5).
@@ -173,6 +184,7 @@ impl Analyzer {
             mags: vec![0.0; CHROMA_WIN / 2],
             prefix: vec![0.0; CHROMA_WIN / 2 + 1],
             env: vec![0.0; ENV_LEN],
+            env_low: vec![0.0; ENV_LEN],
             frame: 0,
             level_db: -120.0,
             silent_run: u32::MAX / 2,
@@ -184,6 +196,11 @@ impl Analyzer {
             beat_locked: false,
             beat_delay: 0.0,
             beats: 0,
+            meter: MeterTracker::new(),
+            last_beat: None,
+            meter_period: 0.0,
+            prev_span: None,
+            chroma_hist: VecDeque::with_capacity(256),
             tuning_z: (0.0, 0.0),
             tuning: 0.0,
             short: [0.0; 12],
@@ -218,6 +235,12 @@ impl Analyzer {
     /// Forget the song: tempo, beat grid, chroma averages and key.
     pub fn reset(&mut self) {
         self.env.iter_mut().for_each(|v| *v = 0.0);
+        self.env_low.iter_mut().for_each(|v| *v = 0.0);
+        self.meter.reset();
+        self.last_beat = None;
+        self.meter_period = 0.0;
+        self.prev_span = None;
+        self.chroma_hist.clear();
         self.prev_log.iter_mut().for_each(|v| *v = 0.0);
         self.frame = 0;
         self.bpm = 0.0;
@@ -269,14 +292,15 @@ impl Analyzer {
             0
         };
 
-        let flux = if quiet {
+        let (flux, low) = if quiet {
             self.prev_log.iter_mut().for_each(|v| *v = 0.0);
-            0.0
+            (0.0, 0.0)
         } else {
             self.active += 1.0 / FPS;
             self.onset_flux()
         };
         self.env[(self.frame % ENV_LEN as u64) as usize] = flux;
+        self.env_low[(self.frame % ENV_LEN as u64) as usize] = low;
         self.frame += 1;
 
         if self.frame % TEMPO_EVERY == 0 && self.frame as f32 >= 4.0 * FPS && !self.silent() {
@@ -288,7 +312,8 @@ impl Analyzer {
             let due = (self.frame as f64) - (self.beat_delay.clamp(0.0, 2.0) * FPS) as f64;
             if due >= self.next_beat {
                 self.beats += 1;
-                events.push(Event::Beat(self.beats));
+                let bar = self.measure_beat(self.next_beat, period);
+                events.push(Event::Beat { n: self.beats, bar });
                 while self.next_beat <= due {
                     self.next_beat += period;
                 }
@@ -312,20 +337,153 @@ impl Analyzer {
         }
     }
 
-    fn onset_flux(&mut self) -> f32 {
+    /// Spectral flux over the whole spectrum and over the low end.
+    fn onset_flux(&mut self) -> (f32, f32) {
+        const LOW_BINS: usize = 7; // up to ~150 Hz
         self.load(ONSET_WIN, false);
         self.onset_fft
             .process_with_scratch(&mut self.fft_buf[..ONSET_WIN], &mut self.scratch);
-        let mut flux = 0.0;
+        let (mut flux, mut low) = (0.0, 0.0);
         for b in 1..ONSET_WIN / 2 {
             let l = (1.0 + 100.0 * self.fft_buf[b].norm()).ln();
             let d = l - self.prev_log[b];
             if d > 0.0 {
                 flux += d;
+                if b <= LOW_BINS {
+                    low += d;
+                }
             }
             self.prev_log[b] = l;
         }
-        flux / (ONSET_WIN / 2) as f32
+        (flux / (ONSET_WIN / 2) as f32, low / LOW_BINS as f32)
+    }
+
+    /// The meter, once there is enough music to tell.
+    pub fn meter(&self) -> Option<Meter> {
+        self.meter.meter()
+    }
+
+    /// The best-fitting meter right now and its score, even below the
+    /// threshold for naming it.
+    pub fn meter_guess(&self) -> Option<(Meter, f32)> {
+        self.meter.guess()
+    }
+
+    /// How clearly the meter stands out (a t-statistic: ~2 borderline, 4+ clear).
+    pub fn meter_confidence(&self) -> f32 {
+        self.meter.confidence()
+    }
+
+    /// Largest envelope value within `radius` frames of grid position `pos`.
+    fn env_peak(&self, low: bool, pos: f64, radius: i64) -> f32 {
+        let env = if low { &self.env_low } else { &self.env };
+        let c = pos.round() as i64;
+        let mut best = 0.0f32;
+        for i in c - radius..=c + radius {
+            if i < 0 || i as u64 >= self.frame || self.frame - i as u64 > ENV_LEN as u64 {
+                continue;
+            }
+            best = best.max(env[(i as u64 % ENV_LEN as u64) as usize]);
+        }
+        best
+    }
+
+    /// Largest envelope value over grid positions `[from, to)`.
+    fn env_max(&self, low: bool, from: f64, to: f64) -> f32 {
+        let env = if low { &self.env_low } else { &self.env };
+        let (a, b) = (
+            from.round() as i64,
+            (to.round() as i64).max(from.round() as i64 + 1),
+        );
+        (a.max(0)..b)
+            .filter(|&i| (i as u64) < self.frame && self.frame - (i as u64) <= ENV_LEN as u64)
+            .map(|i| env[(i as u64 % ENV_LEN as u64) as usize])
+            .fold(0.0, f32::max)
+    }
+
+    /// A beat at grid position `pos` is being reported: measure the beat
+    /// before it (now that its whole span is heard), feed the meter, and
+    /// return this beat's place in the bar.
+    fn measure_beat(&mut self, pos: f64, period: f64) -> Option<u8> {
+        // A new tempo is a new grid: beats measured on the old one say
+        // nothing about where the bars fall now.
+        if (period / self.meter_period - 1.0).abs() > 0.08 {
+            if self.meter_period > 0.0 {
+                self.meter.reset();
+                self.last_beat = None;
+                self.prev_span = None;
+            }
+            self.meter_period = period;
+        }
+        if let Some(prev) = self.last_beat {
+            let gap = (pos - prev) / period;
+            let skipped = gap.round() as i64 - 1;
+            if (0.5..1.5).contains(&gap) {
+                let span = pos - prev;
+                let mut sum = [0.0f32; 12];
+                let mut count = 0;
+                for (f, c) in &self.chroma_hist {
+                    let f = *f as f64;
+                    if f >= prev && f < pos {
+                        for (s, v) in sum.iter_mut().zip(c) {
+                            *s += v;
+                        }
+                        count += 1;
+                    }
+                }
+                let harmony = match (count, self.prev_span) {
+                    (0, _) | (_, None) => 0.0,
+                    (_, Some(p)) => {
+                        let dot: f32 = sum.iter().zip(&p).map(|(a, b)| a * b).sum();
+                        let na = sum.iter().map(|v| v * v).sum::<f32>().sqrt();
+                        let nb = p.iter().map(|v| v * v).sum::<f32>().sqrt();
+                        if na * nb > 1e-9 {
+                            1.0 - dot / (na * nb)
+                        } else {
+                            0.0
+                        }
+                    }
+                };
+                if count > 0 {
+                    self.prev_span = Some(sum);
+                }
+                let mut pattern = [0.0f32; PATTERN];
+                for k in 0..8 {
+                    let a = prev + span * k as f64 / 8.0;
+                    let b = prev + span * (k + 1) as f64 / 8.0;
+                    pattern[k] = self.env_max(false, a, b);
+                    pattern[8 + k] = self.env_max(true, a, b);
+                }
+                pattern[16..].copy_from_slice(&sum);
+                for part in [0..8, 8..16, 16..PATTERN] {
+                    let norm = pattern[part.clone()]
+                        .iter()
+                        .map(|v| v * v)
+                        .sum::<f32>()
+                        .sqrt();
+                    if norm > 1e-9 {
+                        pattern[part].iter_mut().for_each(|v| *v /= norm);
+                    }
+                }
+                let f = BeatFeatures {
+                    pattern,
+                    accent: self.env_peak(false, prev, 2),
+                    bass: self.env_peak(true, prev, 2),
+                    harmony,
+                    half: self.env_peak(false, prev + span / 2.0, 2),
+                    thirds: (self.env_peak(false, prev + span / 3.0, 2)
+                        + self.env_peak(false, prev + 2.0 * span / 3.0, 2))
+                        / 2.0,
+                };
+                self.meter.push(f);
+            } else if skipped > 0 {
+                // A pause or a jump in the grid: count the missing beats.
+                self.meter.skip(skipped as u64);
+                self.prev_span = None;
+            }
+        }
+        self.last_beat = Some(pos);
+        self.meter.position(self.meter.next_index())
     }
 
     fn estimate_tempo(&mut self) {
@@ -345,10 +503,23 @@ impl Analyzer {
                 (x[i] - (ps[hi] - ps[lo]) / (hi - lo) as f32).max(0.0)
             })
             .collect();
-        let mean = rect.iter().sum::<f32>() / n as f32;
-        let y: Vec<f32> = rect.iter().map(|v| v - mean).collect();
+        // Smoothed for the autocorrelation, so a beat that falls between
+        // two integer lags (37.45 frames at 138 BPM) keeps its full peak and
+        // doesn't lose to a wrong pulse that happens to land on an integer.
+        const KERNEL: [f32; 5] = [1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0];
+        let smooth: Vec<f32> = (0..n)
+            .map(|i| {
+                KERNEL
+                    .iter()
+                    .enumerate()
+                    .map(|(k, w)| w * rect[(i + k).saturating_sub(2).min(n - 1)])
+                    .sum()
+            })
+            .collect();
+        let mean = smooth.iter().sum::<f32>() / n as f32;
+        let y: Vec<f32> = smooth.iter().map(|v| v - mean).collect();
 
-        let max_lag = 200.min(n - 1);
+        let max_lag = 270.min(n - 1);
         let mut ac = vec![0.0f32; max_lag + 1];
         for (l, a) in ac.iter_mut().enumerate() {
             let mut s = 0.0;
@@ -369,12 +540,16 @@ impl Analyzer {
             let bpm = 60.0 * FPS / l as f32;
             let z = (bpm / 120.0).log2() / 0.9;
             let prior = (-0.5 * z * z).exp();
-            let double = if 2 * l <= max_lag {
-                ac[2 * l].max(0.0)
-            } else {
-                0.0
+            // Credit a pulse whose bar-level multiple repeats too, in two
+            // or in three, so a waltz's bar doesn't pull the beat to 2/3.
+            // Within a frame either side: an integer lag times 3 can miss a sharp peak.
+            let at = |k: usize| {
+                (k * l - 1..=k * l + 1)
+                    .filter(|&j| j <= max_lag)
+                    .map(|j| ac[j].max(0.0))
+                    .fold(0.0, f32::max)
             };
-            prior * (ac[l].max(0.0) + 0.5 * double)
+            prior * (ac[l].max(0.0) + 0.5 * at(2).max(at(3)))
         };
         let mut best = lag_min;
         let mut best_s = f32::MIN;
@@ -413,7 +588,7 @@ impl Analyzer {
                 self.pending_bpm = new_bpm;
                 self.pending_count = 1;
             }
-            if self.pending_count >= 3 {
+            if self.pending_count >= 5 {
                 self.bpm = new_bpm;
                 self.pending_count = 0;
                 jumped = true;
@@ -520,6 +695,12 @@ impl Analyzer {
             return;
         }
         c.iter_mut().for_each(|v| *v /= cmax);
+        // The 8192-sample window is centred ~16 onset frames back.
+        self.chroma_hist
+            .push_back((self.frame.saturating_sub(16), c));
+        if self.chroma_hist.len() > 200 {
+            self.chroma_hist.pop_front();
+        }
 
         let a_short = CHROMA_DT / CHORD_TAU;
         self.chroma_frames += 1;
@@ -742,6 +923,120 @@ pub mod tests {
         buf
     }
 
+    fn noise_hit(buf: &mut [f32], start: usize, amp: f32, decay: f32, rng: &mut Rng) {
+        let len = (0.08 * SR) as usize;
+        for i in 0..len.min(buf.len().saturating_sub(start)) {
+            let t = i as f32 / SR;
+            buf[start + i] += amp * (-t * decay).exp() * rng.next();
+        }
+    }
+
+    fn kick(buf: &mut [f32], start: usize, amp: f32) {
+        let len = (0.15 * SR) as usize;
+        let mut ph = 0.0f32;
+        for i in 0..len.min(buf.len().saturating_sub(start)) {
+            let t = i as f32 / SR;
+            ph += 2.0 * PI * (50.0 + 70.0 * (-t * 30.0).exp()) / SR;
+            buf[start + i] += amp * (-t * 25.0).exp() * ph.sin();
+        }
+    }
+
+    /// Bars of `beats` beats: a new chord, bass note and kick on each
+    /// downbeat, a snare on the stressed beats, lighter chord stabs on the
+    /// others, and hats dividing each beat in two or (compound) three.
+    pub fn render_meter(beats: usize, compound: bool, bpm: f32, seconds: f32) -> Vec<f32> {
+        const PROG: [(u8, bool); 4] = [(7, false), (0, false), (2, false), (4, true)];
+        let n = (seconds * SR) as usize;
+        let mut buf = vec![0.0f32; n];
+        let mut rng = Rng(11);
+        let beat = (60.0 / bpm * SR) as usize;
+        let snare: &[usize] = match beats {
+            2 => &[1],
+            3 => &[],
+            4 => &[1, 3],
+            5 => &[3],
+            6 => &[3],
+            _ => &[2, 4, 6],
+        };
+        let mut b = 0usize;
+        while b * beat < n {
+            let pos = b % beats;
+            let bar = b / beats;
+            let (root, minor) = PROG[bar % PROG.len()];
+            let at = b * beat;
+            if pos == 0 {
+                kick(&mut buf, at, 0.7);
+                tone(&mut buf, at, beats * beat, 36.0 + root as f32, 0.14);
+            } else if snare.contains(&pos) {
+                noise_hit(&mut buf, at, 0.3, 35.0, &mut rng);
+            }
+            let chord_amp = if pos == 0 { 0.07 } else { 0.035 };
+            for iv in [0.0, if minor { 3.0 } else { 4.0 }, 7.0] {
+                let mut m = 55.0 + ((root as f32 + iv - 7.0).rem_euclid(12.0));
+                if m < 57.0 {
+                    m += 12.0;
+                }
+                tone(&mut buf, at, beat, m, chord_amp);
+            }
+            let subs = if compound { 3 } else { 2 };
+            for k in 0..subs {
+                noise_hit(
+                    &mut buf,
+                    at + k * beat / subs,
+                    if k == 0 { 0.12 } else { 0.06 },
+                    120.0,
+                    &mut rng,
+                );
+            }
+            b += 1;
+        }
+        buf
+    }
+
+    fn meter_of(
+        beats: usize,
+        compound: bool,
+        bpm: f32,
+    ) -> (Option<Meter>, f32, Vec<Option<u8>>, (f32, f32)) {
+        let mut a = Analyzer::new();
+        let mut ev = Vec::new();
+        run(&mut a, &render_meter(beats, compound, bpm, 45.0), &mut ev);
+        let bars = ev
+            .iter()
+            .filter_map(|e| match e {
+                Event::Beat { bar, .. } => Some(*bar),
+                _ => None,
+            })
+            .collect();
+        (a.meter(), a.bpm, bars, a.meter.subdivision())
+    }
+
+    #[test]
+    fn meter_on_audio() {
+        let cases = [
+            (4, false, 112.0, "4/4"),
+            (3, false, 138.0, "3/4"),
+            (5, false, 120.0, "5/4"),
+            (7, false, 132.0, "7/8"),
+            (2, true, 100.0, "6/8"),
+        ];
+        let mut report = Vec::new();
+        for (beats, compound, bpm, want) in cases {
+            let (m, got_bpm, bars, sub) = meter_of(beats, compound, bpm);
+            let got = m.map(|m| m.signature()).unwrap_or_else(|| "none".into());
+            let tail: Vec<_> = bars.iter().rev().take(beats * 2).rev().collect();
+            report.push(format!(
+                "{want}: got {got} at {got_bpm:.1} BPM, last bars {tail:?} sub {:?}",
+                sub
+            ));
+        }
+        let ok = report
+            .iter()
+            .zip(cases)
+            .all(|(r, c)| r.starts_with(&format!("{}: got {} ", c.3, c.3)));
+        assert!(ok, "\n{}", report.join("\n"));
+    }
+
     fn run(a: &mut Analyzer, audio: &[f32], events: &mut Vec<Event>) {
         for hop in audio.chunks_exact(HOP) {
             a.process(hop, events);
@@ -769,7 +1064,10 @@ pub mod tests {
         run(&mut a, &render(&G_MAJOR, 120.0, 30.0, 0.0), &mut ev);
         assert_eq!(a.key, Some(Key::new(7, false)), "scores {:?}", a.scores);
         assert!((a.bpm - 120.0).abs() < 2.0, "bpm {}", a.bpm);
-        let beats = ev.iter().filter(|e| matches!(e, Event::Beat(_))).count();
+        let beats = ev
+            .iter()
+            .filter(|e| matches!(e, Event::Beat { .. }))
+            .count();
         assert!((45..=55).contains(&beats), "beats {beats}");
     }
 
@@ -845,7 +1143,7 @@ pub mod tests {
             for (i, hop) in audio.chunks_exact(HOP).enumerate() {
                 a.process(hop, &mut ev);
                 for e in ev.drain(..) {
-                    if matches!(e, Event::Beat(_)) {
+                    if matches!(e, Event::Beat { .. }) {
                         out.push(i as u64);
                     }
                 }

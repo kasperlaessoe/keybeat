@@ -2,7 +2,7 @@
 //! the last few before it, kept in a JSON file so the bar can show them
 //! after a restart.
 
-use keybeat::Key;
+use keybeat::{Key, Meter};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -32,6 +32,14 @@ pub struct HomeKey {
     pub minor: bool,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MeterName {
+    pub beats: u8,
+    pub compound: bool,
+    /// "4/4", "3/4", "6/8"...
+    pub signature: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Entry {
@@ -48,6 +56,7 @@ pub struct Entry {
     pub keys: Vec<KeyMark>,
     /// The key of the song as a whole.
     pub home: Option<HomeKey>,
+    pub meter: Option<MeterName>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -173,6 +182,7 @@ impl History {
                 e.keys.truncate(32);
                 e.keys.retain(|k| k.tonic < 12 && k.at.is_finite());
                 e.home = e.home.filter(|k| k.tonic < 12);
+                e.meter = e.meter.filter(|m| (2..=7).contains(&m.beats));
                 e
             })
             .take(keep)
@@ -262,6 +272,7 @@ impl History {
             c.entry.analyzed = 0.0;
             c.entry.bpm = 0.0;
             c.entry.home = None;
+            c.entry.meter = None;
         }
     }
 
@@ -281,10 +292,24 @@ impl History {
     }
 
     /// Called a few times a second with the analyser's state.
-    pub fn tick(&mut self, active: f32, bpm: f32, bpm_conf: f32, home: Option<Key>) {
+    pub fn tick(
+        &mut self,
+        active: f32,
+        bpm: f32,
+        bpm_conf: f32,
+        home: Option<Key>,
+        meter: Option<Meter>,
+    ) {
         let Some(c) = self.current.as_mut() else {
             return;
         };
+        if let Some(m) = meter {
+            c.entry.meter = Some(MeterName {
+                beats: m.beats,
+                compound: m.compound,
+                signature: m.signature(),
+            });
+        }
         // A resumed song keeps its earlier home key until the new analysis has one.
         if let Some(k) = home {
             c.entry.home = Some(HomeKey {
@@ -413,7 +438,7 @@ mod tests {
                 i as f64 * 100.0,
             );
             h.key_change(Key::new(7, false), i as f64 * 100.0);
-            h.tick(30.0, 120.0, 0.5, Some(Key::new(7, false)));
+            h.tick(30.0, 120.0, 0.5, Some(Key::new(7, false)), None);
         }
         h.finish(500.0);
         assert_eq!(h.entries.len(), 3);

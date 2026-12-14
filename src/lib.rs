@@ -32,5 +32,7 @@
 //! Krumhansl-Kessler profiles; chord from major/minor triad templates.
 
 pub mod dsp;
+pub mod meter;
 
 pub use dsp::{Analyzer, Event, FPS, HOP, Key, SR};
+pub use meter::Meter;
