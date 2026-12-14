@@ -1,0 +1,24 @@
+[package]
+name = "keybeat"
+version = "0.1.0"
+edition = "2024"
+description = "Live musical key, chord, tempo and beat detection from streaming audio"
+license = "MIT"
+repository = "https://github.com/kasperlaessoe/keybeat"
+readme = "README.md"
+keywords = ["audio", "music", "key-detection", "bpm", "beat-tracking"]
+categories = ["multimedia::audio"]
+rust-version = "1.85"
+exclude = ["target/"]
+
+[dependencies]
+libc = "0.2"
+rustfft = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
