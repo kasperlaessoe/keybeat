@@ -50,10 +50,21 @@
     "url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Starting%20Out%20Waltz%20Allegretto.mp3",
     "licence": "CC BY 4.0",
     "attribution": "\"Starting Out Waltz Allegretto\" Kevin MacLeod (incompetech.com) Licensed under Creative Commons: By Attribution 4.0 License http://creativecommons.org/licenses/by/4.0/",
+    "bpm": 97,
+    "meter": "3/4",
+    "truth": "analysed, not incompetech's listed 138: the two versions are the same piece, and their lengths (249 s and 175 s) put this one at 0.70 of the Vivace's 138"
+  },
+  {
+    "file": "starting-out-vivace.kbf",
+    "title": "Starting Out Waltz Vivace",
+    "artist": "Kevin MacLeod",
+    "url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Starting%20Out%20Waltz%20Vivace.mp3",
+    "licence": "CC BY 4.0",
+    "attribution": "\"Starting Out Waltz Vivace\" Kevin MacLeod (incompetech.com) Licensed under Creative Commons: By Attribution 4.0 License http://creativecommons.org/licenses/by/4.0/",
     "bpm": 138,
     "meter": "3/4",
-    "truth": "incompetech's own BPM and description",
-    "todo": "reads 97 BPM, two thirds of the tempo (a 3:2 confusion)"
+    "truth": "analysed, not incompetech's listed 186 (see Starting Out Waltz Allegretto)",
+    "todo": "names 6/4, two bars as one, for a minute before 3/4"
   },
   {
     "file": "kings-of-tara.kbf",
@@ -77,7 +88,7 @@
     "bpm": 68,
     "meter": "4/4",
     "truth": "incompetech's own BPM and description",
-    "todo": "reads 136: eighth notes win over a slow beat"
+    "todo": "tempo right; 4/4 only guessed (scores about 3.7, below naming)"
   },
   {
     "file": "washington-post.kbf",

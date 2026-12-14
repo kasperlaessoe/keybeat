@@ -39,6 +39,6 @@ licence and attribution. Music by Kevin MacLeod (incompetech.com), licensed
 under Creative Commons: By Attribution 4.0
 (http://creativecommons.org/licenses/by/4.0/): "Cool Rock", "Delay Rock",
 "Devonshire Waltz Moderato", "Chillin Hard", "Starting Out Waltz
-Allegretto", "Kings of Tara", "Covert Affair". "The Washington Post" by John
+Allegretto", "Starting Out Waltz Vivace", "Kings of Tara", "Covert Affair". "The Washington Post" by John
 Philip Sousa, performed by "The President's Own" United States Marine Band
 (public domain). "Fives" by zesona (OpenGameArt.org, CC0).

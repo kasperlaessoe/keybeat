@@ -39,6 +39,13 @@ const FLYWHEEL_S: f32 = 3.0;
 const OCTAVE_CLOSE: f32 = 0.6;
 /// ...and its grid must hit onsets this well relative to the slow grid's.
 const FAST_GRID_HOLDS: f32 = 0.875;
+/// The half tempo wins when its pulse repeats this much more strongly than
+/// the tempo's own, whatever the preference for tempos near 120. Songs whose
+/// beat is the faster one reach about 1.45 at times; Covert Affair, 68 BPM
+/// with busy eighths, stays above 1.75.
+const SLOW_REPEATS: f32 = 1.6;
+/// No tempo below this is a beat (the slowest lag considered).
+const MIN_BPM: f32 = 60.0;
 const ENV_LEN: usize = 1024;
 const TEMPO_EVERY: u64 = 43;
 const SILENCE_RMS: f32 = 3e-4;
@@ -142,6 +149,9 @@ pub struct Analyzer {
     pending_count: u32,
     /// Tempo scores per lag, decayed over recent estimates.
     tempo_acc: Vec<f32>,
+    /// The autocorrelation per lag, decayed the same way, without the
+    /// tempo preference.
+    ac_acc: Vec<f32>,
     next_beat: f64,
     beat_locked: bool,
     /// Beats are reported this many seconds after they reach the capture,
@@ -228,6 +238,7 @@ impl Analyzer {
             pending_bpm: 0.0,
             pending_count: 0,
             tempo_acc: vec![0.0; MAX_LAG + 1],
+            ac_acc: vec![0.0; MAX_LAG + 1],
             next_beat: 0.0,
             beat_locked: false,
             beat_delay: 0.0,
@@ -284,6 +295,7 @@ impl Analyzer {
         self.pending_bpm = 0.0;
         self.pending_count = 0;
         self.tempo_acc.iter_mut().for_each(|v| *v = 0.0);
+        self.ac_acc.iter_mut().for_each(|v| *v = 0.0);
         self.next_beat = 0.0;
         self.beat_locked = false;
         self.tuning_z = (0.0, 0.0);
@@ -624,7 +636,7 @@ impl Analyzer {
         ac.iter_mut().for_each(|v| *v /= a0);
 
         let lag_min = (60.0 * FPS / 200.0).ceil() as usize;
-        let lag_max = ((60.0 * FPS / 60.0).floor() as usize).min(max_lag);
+        let lag_max = ((60.0 * FPS / MIN_BPM).floor() as usize).min(max_lag);
         let score = |l: usize| -> f32 {
             let bpm = 60.0 * FPS / l as f32;
             let z = (bpm / 120.0).log2() / 0.9;
@@ -650,7 +662,18 @@ impl Analyzer {
             };
             *a = TEMPO_DECAY * *a + (1.0 - TEMPO_DECAY) * s;
         }
+        for (l, a) in self.ac_acc.iter_mut().enumerate() {
+            let v = ac.get(l).map_or(0.0, |v| v.max(0.0));
+            *a = TEMPO_DECAY * *a + (1.0 - TEMPO_DECAY) * v;
+        }
         let acc = &self.tempo_acc;
+        let raw = &self.ac_acc;
+        // The pulse's strength at a lag, within a frame either side.
+        let raw_at = |l: usize| -> f32 {
+            (l.saturating_sub(1)..=(l + 1).min(MAX_LAG))
+                .map(|j| raw[j])
+                .fold(0.0, f32::max)
+        };
         let peak_in = |lo: usize, hi: usize| -> usize {
             let (lo, hi) = (lo.max(lag_min), hi.min(lag_max));
             (lo..=hi).fold(lo, |b, l| if acc[l] > acc[b] { l } else { b })
@@ -695,6 +718,13 @@ impl Analyzer {
             }
             best
         };
+        // Whether the pulse at the slow lag repeats clearly more strongly
+        // than at the fast one: then the slow one is the beat, whatever the
+        // grids say. Only on a full envelope: the long lags of a short one
+        // are noise.
+        let slow_repeats = |fast: usize, slow: usize| -> bool {
+            n >= ENV_LEN && raw_at(slow) >= SLOW_REPEATS * raw_at(fast)
+        };
         let faster = |l: usize| -> usize {
             for ratio in [2.0f32, 1.5] {
                 let h = (l as f32 / ratio).round() as usize;
@@ -704,13 +734,24 @@ impl Analyzer {
                 let fast = peak_in(h - 1, h + 1);
                 if acc[fast] >= OCTAVE_CLOSE * acc[l]
                     && grid_mean(refine(fast)) >= FAST_GRID_HOLDS * grid_mean(refine(l))
+                    && !slow_repeats(fast, l)
                 {
                     return fast;
                 }
             }
             l
         };
-        let best = faster(peak_in(lag_min, lag_max));
+        // The other way: a slow song with busy eighth notes (Covert Affair,
+        // 68 BPM) scores better at the double, just for being nearer 120. If
+        // the half tempo's pulse repeats clearly more strongly than this
+        // one's, the half is the beat.
+        let slower = |l: usize| -> usize {
+            if 2 * l > lag_max || !slow_repeats(l, 2 * l) {
+                return l;
+            }
+            peak_in(2 * l - 2, 2 * l + 2)
+        };
+        let best = slower(faster(peak_in(lag_min, lag_max)));
         if acc[best] <= 0.0 {
             return;
         }
@@ -724,8 +765,10 @@ impl Analyzer {
             // best: follow its own peak, so it can drift with the music.
             let cur = (60.0 * FPS / self.bpm).round() as usize;
             let mine = peak_in(cur.saturating_sub(2), cur + 2);
-            let keep =
-                mine == best || (acc[mine] >= TEMPO_KEEP * acc[best] && faster(mine) == mine);
+            let keep = mine == best
+                || (acc[mine] >= TEMPO_KEEP * acc[best]
+                    && faster(mine) == mine
+                    && slower(mine) == mine);
             if keep {
                 let follow = 60.0 * FPS / refine(mine);
                 self.bpm += 0.3 * (follow - self.bpm);

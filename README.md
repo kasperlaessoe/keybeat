@@ -70,7 +70,9 @@ println!("{:.1} BPM, chord {:?}", analyzer.bpm, analyzer.chord);
   ~12 s with a log-normal prior around 120 BPM and smoothed over ~4 s. A
   tempo and its double (or 3/2) fit the autocorrelation about equally, so
   the faster one wins only if its grid lands on onsets nearly as well as
-  the slower one's. Once locked, the tempo is kept while it still fits
+  the slower one's. The other way, the half tempo wins when its pulse
+  repeats clearly more strongly (a slow song with busy eighth notes, which
+  the preference for 120 would otherwise double). Once locked, the tempo is kept while it still fits
   within 30% of the best; another must win clearly for ~2.5 s to take over.
 - **Beats** come from the predicted grid, not from hearing each one: the
   comb position that lines up best with recent onsets nudges the grid
