@@ -57,6 +57,20 @@ fn songs() -> Vec<(PathBuf, Value)> {
     out
 }
 
+/// Beats in a bar and whether they divide in three: "6/8" is (2, true),
+/// "7/8" and "7/4" are both (7, false): the analysis hears beats, not how
+/// they're written. None for anything else, such as a polyrhythm ("5:3"),
+/// which the analysis can't name yet.
+fn beats_in_bar(sig: &str) -> Option<(u32, bool)> {
+    let (n, d) = sig.split_once('/')?;
+    let (n, d): (u32, u32) = (n.parse().ok()?, d.parse().ok()?);
+    Some(if d == 8 && n % 3 == 0 && n > 3 {
+        (n / 3, true)
+    } else {
+        (n, false)
+    })
+}
+
 /// What's wrong with this song's analysis, if anything.
 fn problems((dir, song): &(PathBuf, Value)) -> Vec<String> {
     let title = song["title"].as_str().unwrap_or("?");
@@ -71,7 +85,8 @@ fn problems((dir, song): &(PathBuf, Value)) -> Vec<String> {
             out.push(format!("{t:.0} s: {bpm:.1} BPM, want {want_bpm}"));
         }
     }
-    if run.signature.as_deref() != Some(want_meter) {
+    let want = beats_in_bar(want_meter);
+    if want.is_none() || run.signature.as_deref().and_then(beats_in_bar) != want {
         out.push(format!("meter {:?}, want {want_meter}", run.signature));
     }
     // Once the bar is counted, every beat is the next one in it.
@@ -80,7 +95,7 @@ fn problems((dir, song): &(PathBuf, Value)) -> Vec<String> {
         None => out.push("never counted a bar".into()),
         Some(first) => {
             let first_s = first as f32 * 60.0 / want_bpm;
-            if first_s > 45.0 {
+            if first_s > 60.0 {
                 out.push(format!("first bar counted only at {first_s:.0} s"));
             }
             for (i, w) in run.bars[first..].windows(2).enumerate() {

@@ -1,1 +1,106 @@
-[]
+[
+  {
+    "file": "cool-rock.kbf",
+    "title": "Cool Rock",
+    "artist": "Kevin MacLeod",
+    "url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Cool%20Rock.mp3",
+    "licence": "CC BY 4.0",
+    "attribution": "\"Cool Rock\" Kevin MacLeod (incompetech.com) Licensed under Creative Commons: By Attribution 4.0 License http://creativecommons.org/licenses/by/4.0/",
+    "bpm": 128,
+    "meter": "4/4",
+    "truth": "incompetech's own BPM and description"
+  },
+  {
+    "file": "delay-rock.kbf",
+    "title": "Delay Rock",
+    "artist": "Kevin MacLeod",
+    "url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Delay%20Rock.mp3",
+    "licence": "CC BY 4.0",
+    "attribution": "\"Delay Rock\" Kevin MacLeod (incompetech.com) Licensed under Creative Commons: By Attribution 4.0 License http://creativecommons.org/licenses/by/4.0/",
+    "bpm": 112,
+    "meter": "4/4",
+    "truth": "incompetech's own BPM and description"
+  },
+  {
+    "file": "devonshire-waltz.kbf",
+    "title": "Devonshire Waltz Moderato",
+    "artist": "Kevin MacLeod",
+    "url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Devonshire%20Waltz%20Moderato.mp3",
+    "licence": "CC BY 4.0",
+    "attribution": "\"Devonshire Waltz Moderato\" Kevin MacLeod (incompetech.com) Licensed under Creative Commons: By Attribution 4.0 License http://creativecommons.org/licenses/by/4.0/",
+    "bpm": 93,
+    "meter": "3/4",
+    "truth": "incompetech's own BPM and description"
+  },
+  {
+    "file": "chillin-hard.kbf",
+    "title": "Chillin Hard",
+    "artist": "Kevin MacLeod",
+    "url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Chillin%20Hard.mp3",
+    "licence": "CC BY 4.0",
+    "attribution": "\"Chillin Hard\" Kevin MacLeod (incompetech.com) Licensed under Creative Commons: By Attribution 4.0 License http://creativecommons.org/licenses/by/4.0/",
+    "bpm": 80,
+    "meter": "4/4",
+    "truth": "incompetech's own BPM and description"
+  },
+  {
+    "file": "starting-out-waltz.kbf",
+    "title": "Starting Out Waltz Allegretto",
+    "artist": "Kevin MacLeod",
+    "url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Starting%20Out%20Waltz%20Allegretto.mp3",
+    "licence": "CC BY 4.0",
+    "attribution": "\"Starting Out Waltz Allegretto\" Kevin MacLeod (incompetech.com) Licensed under Creative Commons: By Attribution 4.0 License http://creativecommons.org/licenses/by/4.0/",
+    "bpm": 138,
+    "meter": "3/4",
+    "truth": "incompetech's own BPM and description",
+    "todo": "reads 97 BPM, two thirds of the tempo (a 3:2 confusion)"
+  },
+  {
+    "file": "kings-of-tara.kbf",
+    "title": "Kings of Tara",
+    "artist": "Kevin MacLeod",
+    "url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Kings%20of%20Tara.mp3",
+    "licence": "CC BY 4.0",
+    "attribution": "\"Kings of Tara\" Kevin MacLeod (incompetech.com) Licensed under Creative Commons: By Attribution 4.0 License http://creativecommons.org/licenses/by/4.0/",
+    "bpm": 94,
+    "meter": "7/4",
+    "truth": "incompetech's own BPM and description (\"groove in 7/4 time\")",
+    "todo": "finds 94 and 7 beats, then doubles to 187 for a while"
+  },
+  {
+    "file": "covert-affair.kbf",
+    "title": "Covert Affair",
+    "artist": "Kevin MacLeod",
+    "url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Covert%20Affair.mp3",
+    "licence": "CC BY 4.0",
+    "attribution": "\"Covert Affair\" Kevin MacLeod (incompetech.com) Licensed under Creative Commons: By Attribution 4.0 License http://creativecommons.org/licenses/by/4.0/",
+    "bpm": 68,
+    "meter": "4/4",
+    "truth": "incompetech's own BPM and description",
+    "todo": "reads 136: eighth notes win over a slow beat"
+  },
+  {
+    "file": "washington-post.kbf",
+    "title": "The Washington Post",
+    "artist": "John Philip Sousa, performed by \"The President's Own\" United States Marine Band",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/d/dc/Sousa%27s_%22The_Washington_Post%22_-_United_States_Marine_Band_%282017%29.ogg",
+    "licence": "Public domain (work of the US federal government)",
+    "attribution": "John Philip Sousa, performed by \"The President's Own\" United States Marine Band",
+    "bpm": 120,
+    "meter": "6/8",
+    "truth": "meter from the score; tempo (dotted quarter) as analysed, unconfirmed",
+    "todo": "finds the beat but calls it 4/4: the beats' division in three isn't heard"
+  },
+  {
+    "file": "fives.kbf",
+    "title": "Fives",
+    "artist": "zesona",
+    "url": "https://opengameart.org/sites/default/files/fives.ogg",
+    "licence": "CC0",
+    "attribution": "\"Fives\" by zesona (OpenGameArt.org), CC0",
+    "bpm": 140,
+    "meter": "5/4",
+    "truth": "the author's description and tags",
+    "todo": "finds 140 but names no meter"
+  }
+]

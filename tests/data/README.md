@@ -1,6 +1,6 @@
 # Songs, as features
 
-Each `.kbf` file is what keybeat's front end heard in about a minute of an
+Each `.kbf` file is what keybeat's front end heard in the first 90 s of an
 openly licensed recording: two onset strengths every 11.6 ms and a 12-note
 chroma every 46 ms (see `src/features.rs`). That is enough to replay the
 whole analysis (tempo, beats, bars, meter, key) without the audio.
@@ -29,4 +29,16 @@ ffmpeg -i song.ogg -f f32le -ac 1 -ar 22050 - | keybeat --input - --no-history -
 ```
 
 Feature files carry the front end's version (`FRONT_VERSION`); when the
-front end changes they have to be made again from the audio.
+front end changes, `scripts/test-songs.sh` downloads the recordings listed
+here again and remakes them.
+
+## Credits
+
+The recordings are openly licensed; `songs.json` has each one's source,
+licence and attribution. Music by Kevin MacLeod (incompetech.com), licensed
+under Creative Commons: By Attribution 4.0
+(http://creativecommons.org/licenses/by/4.0/): "Cool Rock", "Delay Rock",
+"Devonshire Waltz Moderato", "Chillin Hard", "Starting Out Waltz
+Allegretto", "Kings of Tara", "Covert Affair". "The Washington Post" by John
+Philip Sousa, performed by "The President's Own" United States Marine Band
+(public domain). "Fives" by zesona (OpenGameArt.org, CC0).
