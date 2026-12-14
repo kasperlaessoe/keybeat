@@ -642,13 +642,13 @@ impl Analyzer {
         };
         // Smooth the scores over recent estimates (~4 s), so one bar where
         // the half or double tempo happens to fit better doesn't win.
-        for l in 0..=MAX_LAG {
+        for (l, a) in self.tempo_acc.iter_mut().enumerate() {
             let s = if (lag_min..=lag_max).contains(&l) {
                 score(l)
             } else {
                 0.0
             };
-            self.tempo_acc[l] = TEMPO_DECAY * self.tempo_acc[l] + (1.0 - TEMPO_DECAY) * s;
+            *a = TEMPO_DECAY * *a + (1.0 - TEMPO_DECAY) * s;
         }
         let acc = &self.tempo_acc;
         let peak_in = |lo: usize, hi: usize| -> usize {
